@@ -2,6 +2,12 @@
 import csv
 import Movie
 import ast
+import os
+import zmq
+from playsound3 import playsound
+import json
+
+
 def movieApp(interest, runtime):
 
     movies = load_movies("imdb_top_250_movies_clean.csv")
@@ -13,6 +19,7 @@ def movieApp(interest, runtime):
     print("Enter 1 to select what type of movies you are interested in\n")
     print("Enter 2 to get a list of movies\n")
     print("Enter 3 to see instructions for how to use this app\n")
+    print("Enter 4 to search through the collection of movies\n")
     print("Note: If this is you first time using this app, you have to enter 1 to select what type of movies you are interested in first or else the app will not recomend you movies\n")
 
     a = True
@@ -32,8 +39,54 @@ def movieApp(interest, runtime):
         elif answer == "3":
             a = False
             instructions(interest, runtime)
+        elif answer == "4":
+            a = False
+            search(interest, runtime, movies)
         else:
             print("Did not enter a valid option, try again\n")
+
+
+def search(interest, runtime, movies):
+    print("===================================")
+    print("          MOVIE SEARCH")
+    print("===================================\n")
+    while True:
+        answer = input("Enter in any keywords to get results or 1 to go back to the home page: \n")
+        if answer == "1":
+            movieApp(interest, runtime)
+        else:
+            result = callSearch(answer, movies)
+
+            if len(result) == 0:
+                print("There were no movies based on your preferences.")
+                
+            for i in range(len(result)):
+                print(f"{i + 1}. {result[i].title}")
+            
+            answer2 = input("Enter the number to see the movie details: \n")
+            
+            if answer2.isdigit() and 1 <= int(answer2) <= min(5, len(result)):
+                index = int(answer2) - 1
+                details(interest, runtime, result[index], result, True)
+                return
+
+def callSearch(keywords, movies):
+    context = zmq.Context()
+    socket = context.socket(zmq.REQ)
+    socket.connect("tcp://localhost:5554")
+    data = {
+        "action": "search",
+        "keyword": keywords,
+        "deck": [movie.__dict__ for movie in movies]
+    }
+
+    socket.send_json(data)
+    received = socket.recv_json()
+
+    results = received["results"]
+
+    return [Movie.Movie(**m) for m in results]
+
 
 def recomender(interest, runtime, movies):
     iMovies = []
@@ -60,46 +113,56 @@ def recomender(interest, runtime, movies):
     printList(interest, runtime, recMovies)
 
 
+
 def printList(interest, runtime, recMovies):
 
     print("===================================")
-    print("       MOVIE RECOMMINDATIONS")
+    print("       MOVIE RECOMMENDATIONS")
     print("===================================\n")
 
     print("Based on your interests, here are some movies you might want to watch:\n")
 
     if len(recMovies) == 0:
-        print("There was no movies based on your preferences, check that you enter your preferences correctly.")
-    else:
+        print("There were no movies based on your preferences.")
+        return
 
-        for i in range(min(5, len(recMovies))):
-            message = str(i + 1) + ". " + recMovies[i].title
-            print(message)
-        
+    srecMovies = shuffler(recMovies)
 
-        print("\n")
-        print("Enter the number of a movie to view details or by typing the title of the movie EX: '" + recMovies[0].title + "'")
-    
-    print("Type 'back' to return to the welcome page\n")
+    for i in range(min(5, len(srecMovies))):
+        print(f"{i + 1}. {srecMovies[i].title}")
+
+    print("\nEnter number or title, or 'back', or 'random'\n")
+
     while True:
-
         answer = input("Input: ")
-        if answer == "back":
+
+        if answer.lower() == "back":
             movieApp(interest, runtime)
             return
-        elif any(movie.title == answer for movie in recMovies):
-            selected = next(movie for movie in recMovies if movie.title.lower() == answer.lower())
-            details(interest, runtime, selected, recMovies)
+        
+        if answer.lower() == "random":
+            number = random(len(srecMovies))
+            index = number - 1
+            details(interest, runtime, srecMovies[index], srecMovies, False)
             return
-        elif answer.isdigit() and 1 <= int(answer) <= 5:
+
+        elif any(movie.title.lower() == answer.lower() for movie in srecMovies):
+            selected = next(
+                movie for movie in srecMovies
+                if movie.title.lower() == answer.lower()
+            )
+            details(interest, runtime, selected, srecMovies, False)
+            return
+
+        elif answer.isdigit() and 1 <= int(answer) <= min(5, len(srecMovies)):
             index = int(answer) - 1
-            details(interest, runtime, recMovies[index], recMovies)
+            details(interest, runtime, srecMovies[index], srecMovies, False)
             return
+
         else:
             print("Invalid input, try again")
 
-
-def details(interest, runtime, movie, recMovies):
+def details(interest, runtime, movie, recMovies, fsearch):
     print("===================================")
     print("          MOVIE DETAILS")
     print("===================================\n")
@@ -107,14 +170,34 @@ def details(interest, runtime, movie, recMovies):
     for key, value in movie.__dict__.items():
         print(key, ":", value)
 
-    print("\n")
-    print("Enter any key to go back to the movie list")
-    answer = input("Input: ")
-    printList(interest, runtime, recMovies)
+    
+    while True:
+        print("\n")
+        print("Enter 1 to go back to the movie list or 2 to have a audio of the description")
+        answer = input("Input: ")
+        if answer == "1":
+            if fsearch == True:
+                search(interest, runtime, recMovies)
+            else:
+                printList(interest, runtime, recMovies)
+        else:
+            audio(movie.description)
 
         
-    
-    
+def audio(message):  
+    context = zmq.Context()
+    socket = context.socket(zmq.REQ)
+    socket.connect("tcp://localhost:5556")
+    data = {
+        "text": message,
+        "voice": "male"
+    }
+
+    socket.send_json(data)
+    received = socket.recv_json()
+    audio_path = received["file_path"]
+    playsound(audio_path)
+    return
 
 
 
@@ -243,6 +326,42 @@ def load_movies(file_path):
 
 
 
+def shuffler(recMovies):
 
+    context = zmq.Context()
+
+    socket = context.socket(zmq.REQ)
+    socket.connect("tcp://localhost:5555")
+
+    data = {
+        "action": "shuffle",
+        "deck": [movie.__dict__ for movie in recMovies]
+    }
+
+    socket.send_json(data)
+    response = socket.recv_json()
+
+    if response.get("status") != "success":
+        raise Exception(f"Microservice failed: {response}")
+
+    shuffled = response["shuffled_deck"]
+
+    return [Movie.Movie(**m) for m in shuffled]
+
+
+def random(length):
+    context = zmq.Context()
+
+    socket = context.socket(zmq.REQ)
+    socket.connect("tcp://localhost:5558")
+
+    data = {
+        "min": 0,
+        "max": length
+    }
+
+    socket.send_json(data)
+    response = socket.recv_json()
+    return response["number"]
 
 movieApp(0,0)
